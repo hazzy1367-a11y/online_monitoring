@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>نمایش داده‌های Firebase</title>
+  <style>
+    body {
+      font-family: Tahoma, Arial, sans-serif;
+      background: #f5f5f5;
+      margin: 0;
+      padding: 20px;
+    }
+    h1 {
+      text-align: center;
+      color: #333;
+    }
+    #status {
+      text-align: center;
+      margin-bottom: 15px;
+      font-weight: bold;
+    }
+    table {
+      width: 100%;
+      max-width: 900px;
+      margin: 0 auto;
+      border-collapse: collapse;
+      background: #fff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    }
+    th, td {
+      border: 1px solid #ddd;
+      padding: 10px 12px;
+      text-align: center;
+    }
+    th {
+      background: #4a90d9;
+      color: #fff;
+      font-weight: bold;
+    }
+    tr:nth-child(even) {
+      background: #f9f9f9;
+    }
+    #lastUpdate {
+      text-align: center;
+      margin-top: 12px;
+      color: #666;
+      font-size: 0.9em;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>داده‌های لحظه‌ای Firebase</h1>
+  <div id="status">در حال اتصال به Firebase...</div>
+
+  <table id="dataTable">
+    <thead>
+      <tr>
+        <th>Version</th>
+        <th>Device_ID</th>
+        <th>Boot_ID</th>
+        <th>Sequence_No</th>
+        <th>Date_Time</th>
+        <th>Log_time</th>
+        <th>Pulse_count</th>
+        <th>Dose_ratet</th>
+        <th>Calibration_ID</th>
+        <th>State</th>
+      </tr>
+    </thead>
+    <tbody id="dataBody">
+      <tr>
+        <td colspan="10">در انتظار دریافت داده...</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div id="lastUpdate">آخرین به‌روزرسانی: —</div>
+
+  <!-- Firebase SDK v9 (Modular) -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-app.js";
+    import { getDatabase, ref, onValue } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-database.js";
+
+    // ============================================================
+    // ۱) تنظیمات Firebase خود را اینجا جایگزین کنید
+    // ============================================================
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT_ID-default-rtdb.firebaseio.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT_ID.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    // ============================================================
+    // ۲) مسیر داده در Realtime Database
+    // ============================================================
+    const DATA_PATH = "sensorData"; // ← این را با مسیر واقعی خود عوض کنید
+
+    // ============================================================
+    // ۳) مقداردهی اولیه Firebase
+    // ============================================================
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    const dataRef = ref(db, DATA_PATH);
+
+    const statusEl = document.getElementById("status");
+    const dataBody = document.getElementById("dataBody");
+    const lastUpdateEl = document.getElementById("lastUpdate");
+
+    // ============================================================
+    // ۴) گوش دادن به تغییرات داده (هر ثانیه یا هر زمان که تغییر کند)
+    // ============================================================
+    onValue(
+      dataRef,
+      (snapshot) => {
+        const raw = snapshot.val();
+
+        if (raw === null) {
+          statusEl.textContent = "هیچ داده‌ای در این مسیر وجود ندارد.";
+          dataBody.innerHTML =
+            '<tr><td colspan="10">داده‌ای یافت نشد</td></tr>';
+          return;
+        }
+
+        // پردازش رشتهٔ ورودی
+        const parsed = parseIncomingString(raw);
+
+        if (!parsed) {
+          statusEl.textContent = "داده دریافت شد اما قابل تجزیه نبود.";
+          dataBody.innerHTML =
+            `<tr><td colspan="10">${escapeHtml(String(raw))}</td></tr>`;
+          return;
+        }
+
+        statusEl.textContent = "متصل — در حال دریافت داده";
+        renderRow(parsed);
+        lastUpdateEl.textContent =
+          "آخرین به‌روزرسانی: " + new Date().toLocaleTimeString("fa-IR");
+      },
+      (error) => {
+        console.error("Firebase onValue error:", error);
+        statusEl.textContent = "خطا در اتصال به Firebase: " + error.message;
+      }
+    );
+
+    // ============================================================
+    // ۵) تابع تجزیهٔ رشتهٔ ورودی
+    // ============================================================
+    function parseIncomingString(raw) {
+      // اگر داده از قبل آبجکت باشد (مثلاً Firebase آن را به صورت JSON ذخیره کرده باشد)
+      if (typeof raw === "object" && raw !== null) {
+        return normalizeObject(raw);
+      }
+
+      if (typeof raw !== "string") {
+        return null;
+      }
+
+      const str = raw.trim();
+
+      // حالت اول: رشتهٔ JSON
+      if (str.startsWith("{")) {
+        try {
+          const obj = JSON.parse(str);
+          return normalizeObject(obj);
+        } catch (e) {
+          // ادامه به حالت دوم
+        }
+      }
+
+      // حالت دوم: رشتهٔ جدا شده با کاما
+      // مثال:
+      // v1.0,DEV123,BOOT456,1,2025-01-01 12:00:00,10,100,2.5,CAL789,OK
+      const parts = str.split(",").map((s) => s.trim());
+
+      if (parts.length < 10) {
+        return null; // تعداد فیلدها کافی نیست
+      }
+
+      return {
+        Version: parts[0],
+        Device_ID: parts[1],
+        Boot_ID: parts[2],
+        Sequence_No: parts[3],
+        Date_Time: parts[4],
+        Log_time: parts[5],
+        Pulse_count: parts[6],
+        Dose_ratet: parts[7],
+        Calibration_ID: parts[8],
+        State: parts[9]
+      };
+    }
+
+    // نرمال‌سازی آبجکت (اطمینان از وجود همهٔ کلیدها)
+    function normalizeObject(obj) {
+      return {
+        Version: obj.Version ?? obj.version ?? "—",
+        Device_ID: obj.Device_ID ?? obj.device_id ?? "—",
+        Boot_ID: obj.Boot_ID ?? obj.boot_id ?? "—",
+        Sequence_No: obj.Sequence_No ?? obj.sequence_no ?? "—",
+        Date_Time: obj.Date_Time ?? obj.date_time ?? "—",
+        Log_time: obj.Log_time ?? obj.log_time ?? "—",
+        Pulse_count: obj.Pulse_count ?? obj.pulse_count ?? "—",
+        Dose_ratet: obj.Dose_ratet ?? obj.dose_ratet ?? "—",
+        Calibration_ID: obj.Calibration_ID ?? obj.calibration_id ?? "—",
+        State: obj.State ?? obj.state ?? "—"
+      };
+    }
+
+    // ============================================================
+    // ۶) رندر یک ردیف در جدول
+    // ============================================================
+    function renderRow(data) {
+      const fields = [
+        "Version",
+        "Device_ID",
+        "Boot_ID",
+        "Sequence_No",
+        "Date_Time",
+        "Log_time",
+        "Pulse_count",
+        "Dose_ratet",
+        "Calibration_ID",
+        "State"
+      ];
+
+      const tds = fields
+        .map((f) => `<td>${escapeHtml(String(data[f] ?? "—"))}</td>`)
+        .join("");
+
+      dataBody.innerHTML = `<tr>${tds}</tr>`;
+    }
+
+    // جلوگیری از XSS ساده
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text;
+      return div.innerHTML;
+    }
+  </script>
+</body>
+</html>
